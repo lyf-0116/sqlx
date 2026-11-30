@@ -117,9 +117,9 @@ func isUnsafe(i interface{}) bool {
 	case *Rows:
 		return v.unsafe
 	case NamedStmt:
-		return v.Stmt.unsafe
+		return v.unsafe || v.Stmt.unsafe
 	case *NamedStmt:
-		return v.Stmt.unsafe
+		return v.unsafe || v.Stmt.unsafe
 	case Stmt:
 		return v.unsafe
 	case *Stmt:
@@ -473,17 +473,20 @@ func (tx *Tx) Preparex(query string) (*Stmt, error) {
 // stmt can be either *sql.Stmt or *sqlx.Stmt.
 func (tx *Tx) Stmtx(stmt interface{}) *Stmt {
 	var s *sql.Stmt
+	var unsafe bool
 	switch v := stmt.(type) {
 	case Stmt:
 		s = v.Stmt
+		unsafe = v.unsafe
 	case *Stmt:
 		s = v.Stmt
+		unsafe = v.unsafe
 	case *sql.Stmt:
 		s = v
 	default:
 		panic(fmt.Sprintf("non-statement type %v passed to Stmtx", reflect.ValueOf(stmt).Type()))
 	}
-	return &Stmt{Stmt: tx.Stmt(s), Mapper: tx.Mapper}
+	return &Stmt{Stmt: tx.Stmt(s), Mapper: tx.Mapper, unsafe: tx.unsafe || unsafe}
 }
 
 // NamedStmt returns a version of the prepared statement which runs within a transaction.
@@ -492,6 +495,7 @@ func (tx *Tx) NamedStmt(stmt *NamedStmt) *NamedStmt {
 		QueryString: stmt.QueryString,
 		Params:      stmt.Params,
 		Stmt:        tx.Stmtx(stmt.Stmt),
+		unsafe:      stmt.unsafe,
 	}
 }
 
@@ -617,7 +621,7 @@ func (r *Rows) StructScan(dest interface{}) error {
 
 		r.fields = m.TraversalsByName(v.Type(), columns)
 		// if we are not unsafe and are missing fields, return an error
-		if f, err := missingFields(r.fields); err != nil && !r.unsafe {
+		if f, err := missingFields(r.fields); err != nil && !isUnsafe(r) {
 			return fmt.Errorf("missing destination name %s in %T", columns[f], dest)
 		}
 		r.values = make([]interface{}, len(columns))

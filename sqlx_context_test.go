@@ -124,6 +124,17 @@ func TestMissingNamesContextContext(t *testing.T) {
 		}
 		rows.Close()
 
+		// Rows.StructScan must apply the same strictness check as scanAll.
+		strictRows, err := db.QueryxContext(ctx, "SELECT * FROM person LIMIT 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		strictRows.Next()
+		if err = strictRows.StructScan(&PersonPlus{}); err == nil {
+			t.Error("Expected missing name in Rows.StructScan to fail, but it did not.")
+		}
+		strictRows.Close()
+
 		// now try various things with unsafe set.
 		db = db.Unsafe()
 		pps = []PersonPlus{}
@@ -151,6 +162,17 @@ func TestMissingNamesContextContext(t *testing.T) {
 			t.Error(err)
 		}
 		rowsx.Close()
+
+		// Rows.StructScan on unsafe rows silently ignores the missing column.
+		unsafeRows, err := db.QueryxContext(ctx, "SELECT * FROM person LIMIT 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		unsafeRows.Next()
+		if err = unsafeRows.StructScan(&PersonPlus{}); err != nil {
+			t.Error(err)
+		}
+		unsafeRows.Close()
 
 		// test Named stmt
 		if !isUnsafe(db) {
@@ -186,12 +208,12 @@ func TestMissingNamesContextContext(t *testing.T) {
 		if isUnsafe(nstmt) {
 			t.Error("NamedStmt did not inherit safety")
 		}
-		nstmt.Unsafe()
-		if !isUnsafe(nstmt) {
+		unsafens := nstmt.Unsafe()
+		if !isUnsafe(unsafens) {
 			t.Error("expected newly unsafed NamedStmt to be unsafe")
 		}
 		pps = []PersonPlus{}
-		err = nstmt.SelectContext(ctx, &pps, map[string]interface{}{"name": "Jason"})
+		err = unsafens.SelectContext(ctx, &pps, map[string]interface{}{"name": "Jason"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,6 +221,46 @@ func TestMissingNamesContextContext(t *testing.T) {
 			t.Errorf("Expected 1 person back, got %d", len(pps))
 		}
 
+		// the original NamedStmt, and its shared underlying Stmt, must stay
+		// safe: Unsafe must not write through to the shared statement.
+		if isUnsafe(nstmt) || nstmt.Stmt.unsafe {
+			t.Error("NamedStmt.Unsafe wrote through to the shared underlying Stmt")
+		}
+		pps = []PersonPlus{}
+		if err = nstmt.SelectContext(ctx, &pps, map[string]interface{}{"name": "Jason"}); err == nil {
+			t.Error("expected the original safe NamedStmt to fail on missing names")
+		}
+
+		// the relaxed NamedStmt must keep its flag when rebuilt inside a Tx,
+		// even though the transaction itself is strict.
+		tx, err := db.BeginTxx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txnstmt := tx.NamedStmtContext(ctx, unsafens)
+		if !isUnsafe(txnstmt) {
+			t.Error("expected tx.NamedStmtContext to inherit the unsafe NamedStmt")
+		}
+		// a strict statement rebuilt inside a strict Tx stays strict.
+		safetxstmt := tx.NamedStmtContext(ctx, nstmt)
+		if isUnsafe(safetxstmt) {
+			t.Error("expected strict NamedStmt to stay strict inside a strict Tx")
+		}
+
+		// a strict Stmt rebuilt inside a strict Tx stays strict; the same Stmt
+		// rebuilt inside an unsafe Tx must inherit the Tx safety behavior.
+		strictStmt, err := tx.PreparexContext(ctx, tx.Rebind("SELECT * FROM person WHERE first_name != ?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isUnsafe(strictStmt) || isUnsafe(tx.StmtxContext(ctx, strictStmt)) {
+			t.Error("expected strict Stmt to stay strict inside a strict Tx")
+		}
+		utx := tx.Unsafe()
+		if !isUnsafe(utx.StmtxContext(ctx, strictStmt)) {
+			t.Error("expected Tx.StmtxContext to inherit the unsafe transaction")
+		}
+		tx.Rollback()
 	})
 }
 

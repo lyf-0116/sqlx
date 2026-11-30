@@ -30,6 +30,7 @@ type NamedStmt struct {
 	Params      []string
 	QueryString string
 	Stmt        *Stmt
+	unsafe      bool
 }
 
 // Close closes the named statement.
@@ -66,7 +67,9 @@ func (n *NamedStmt) QueryRow(arg interface{}) *Row {
 	if err != nil {
 		return &Row{err: err}
 	}
-	return n.Stmt.QueryRowx(args...)
+	r := n.Stmt.QueryRowx(args...)
+	r.unsafe = isUnsafe(n)
+	return r
 }
 
 // MustExec execs a NamedStmt, panicing on error
@@ -117,8 +120,7 @@ func (n *NamedStmt) Get(dest interface{}, arg interface{}) error {
 
 // Unsafe creates an unsafe version of the NamedStmt
 func (n *NamedStmt) Unsafe() *NamedStmt {
-	r := &NamedStmt{Params: n.Params, Stmt: n.Stmt, QueryString: n.QueryString}
-	r.Stmt.unsafe = true
+	r := &NamedStmt{Params: n.Params, Stmt: n.Stmt, QueryString: n.QueryString, unsafe: true}
 	return r
 }
 

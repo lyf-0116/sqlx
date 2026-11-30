@@ -61,7 +61,9 @@ func (n *NamedStmt) QueryRowContext(ctx context.Context, arg interface{}) *Row {
 	if err != nil {
 		return &Row{err: err}
 	}
-	return n.Stmt.QueryRowxContext(ctx, args...)
+	r := n.Stmt.QueryRowxContext(ctx, args...)
+	r.unsafe = isUnsafe(n)
+	return r
 }
 
 // MustExecContext execs a NamedStmt, panicing on error
