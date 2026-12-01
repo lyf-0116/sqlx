@@ -66,27 +66,28 @@ func Rebind(bindType int, query string) string {
 	// Add space enough for 10 params before we have to allocate
 	rqb := make([]byte, 0, len(query)+10)
 
-	var i, j int
+	qs := []byte(query)
+	lexer := newSqlLexer()
+	j := 0
 
-	for i = strings.Index(query, "?"); i != -1; i = strings.Index(query, "?") {
-		rqb = append(rqb, query[:i]...)
-
-		switch bindType {
-		case DOLLAR:
-			rqb = append(rqb, '$')
-		case NAMED:
-			rqb = append(rqb, ':', 'a', 'r', 'g')
-		case AT:
-			rqb = append(rqb, '@', 'p')
+	for i, b := range qs {
+		if lexer.step(i, b, qs) && b == '?' {
+			j++
+			switch bindType {
+			case DOLLAR:
+				rqb = append(rqb, '$')
+			case NAMED:
+				rqb = append(rqb, ':', 'a', 'r', 'g')
+			case AT:
+				rqb = append(rqb, '@', 'p')
+			}
+			rqb = strconv.AppendInt(rqb, int64(j), 10)
+			continue
 		}
-
-		j++
-		rqb = strconv.AppendInt(rqb, int64(j), 10)
-
-		query = query[i+1:]
+		rqb = append(rqb, b)
 	}
 
-	return string(append(rqb, query...))
+	return string(rqb)
 }
 
 // Experimental implementation of Rebind which uses a bytes.Buffer.  The code is
@@ -196,9 +197,21 @@ func In(query string, args ...interface{}) (string, []interface{}, error) {
 	var buf strings.Builder
 	buf.Grow(len(query) + len(", ?")*flatArgsCount)
 
-	var arg, offset int
+	// Locate every real bindVar using the shared lexer so that question marks
+	// inside literals, dollar quotes and comments are ignored.
+	qs := []byte(query)
+	lexer := newSqlLexer()
+	positions := make([]int, 0, len(meta))
+	for i, b := range qs {
+		if lexer.step(i, b, qs) && b == '?' {
+			positions = append(positions, i)
+		}
+	}
 
-	for i := strings.IndexByte(query[offset:], '?'); i != -1; i = strings.IndexByte(query[offset:], '?') {
+	last := 0
+	arg := 0
+
+	for _, pos := range positions {
 		if arg >= len(meta) {
 			// if an argument wasn't passed, lets return an error;  this is
 			// not actually how database/sql Exec/Query works, but since we are
@@ -214,13 +227,12 @@ func In(query string, args ...interface{}) (string, []interface{}, error) {
 		// our questionmark will either be written before the next expansion
 		// of a slice or after the loop when writing the rest of the query
 		if argMeta.length == 0 {
-			offset = offset + i + 1
 			newArgs = append(newArgs, argMeta.i)
 			continue
 		}
 
 		// write everything up to and including our ? character
-		buf.WriteString(query[:offset+i+1])
+		buf.WriteString(query[last : pos+1])
 
 		for si := 1; si < argMeta.length; si++ {
 			buf.WriteString(", ?")
@@ -228,13 +240,10 @@ func In(query string, args ...interface{}) (string, []interface{}, error) {
 
 		newArgs = appendReflectSlice(newArgs, argMeta.v, argMeta.length)
 
-		// slice the query and reset the offset. this avoids some bookkeeping for
-		// the write after the loop
-		query = query[offset+i+1:]
-		offset = 0
+		last = pos + 1
 	}
 
-	buf.WriteString(query)
+	buf.WriteString(query[last:])
 
 	if arg < len(meta) {
 		return "", nil, errors.New("number of bindVars less than number arguments")

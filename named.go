@@ -228,7 +228,12 @@ var valuesReg = regexp.MustCompile(`\)\s*(?i)VALUES\s*\(`)
 
 func findMatchingClosingBracketIndex(s string) int {
 	count := 0
-	for i, ch := range s {
+	qs := []byte(s)
+	lexer := newSqlLexer()
+	for i, ch := range qs {
+		if !lexer.step(i, ch, qs) {
+			continue
+		}
 		if ch == '(' {
 			count++
 		}
@@ -336,21 +341,36 @@ func compileNamedQuery(qs []byte, bindType int) (query string, names []string, e
 	last := len(qs) - 1
 	currentVar := 1
 	name := make([]byte, 0, 10)
+	lexer := newSqlLexer()
+	prevColon := false
 
 	for i, b := range qs {
-		// a ':' while we're in a name is an error
-		if b == ':' {
-			// if this is the second ':' in a '::' escape sequence, append a ':'
-			if inName && i > 0 && qs[i-1] == ':' {
-				rebound = append(rebound, ':')
-				inName = false
-				continue
-			} else if inName {
+		inCode := lexer.step(i, b, qs)
+
+		if inCode && b == ':' && prevColon {
+			// Outside of a name, "::" is an ordinary sequence of colons
+			// (e.g. a PostgreSQL cast), so both bytes are emitted verbatim.
+			rebound = append(rebound, ':')
+			inName = false
+			prevColon = false
+			continue
+		}
+		prevColon = inCode && b == ':'
+
+		// a ':' in ordinary SQL code starts a named param;  colons inside
+		// literals, dollar quotes or comments are inert
+		if inCode && b == ':' {
+			inName = true
+			name = []byte{}
+		} else if inName && b == ':' {
+			// only the second ':' of a '::' escape sequence is allowed inside
+			// a name;  any other ':' terminating an identifier is malformed
+			if i == 0 || qs[i-1] != ':' {
 				err = errors.New("unexpected `:` while reading named param at " + strconv.Itoa(i))
 				return query, names, err
 			}
-			inName = true
-			name = []byte{}
+			rebound = append(rebound, ':')
+			inName = false
 		} else if inName && i > 0 && b == '=' && len(name) == 0 {
 			rebound = append(rebound, ':', '=')
 			inName = false
